@@ -1,0 +1,290 @@
+"""Authenticated loopback protocol. The UI always reads a snapshot, never waits on cloud I/O."""
+
+import hmac
+import json
+import secrets
+import socket
+import threading
+import time
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from queue import Empty, Queue
+
+from cloud import LoginError
+from devices import key, validate
+
+HOST, PORT = "127.0.0.1", 39861
+URL = f"http://{HOST}:{PORT}/status"
+LIMIT = 125 * 1024
+
+
+def encode(obj):
+    return json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+
+
+def public(item):
+    return {k: v for k, v in item.items() if not k.startswith("_") and k != "props"}
+
+
+def pack(adapter, warn=""):
+    snap = dict(
+        v=1,
+        state="ready",
+        account=adapter.account,
+        demo=adapter.demo,
+        at=int(time.time()),
+        message=warn,
+        homes=adapter.homes,
+        scenes=[public(s) for s in adapter.scenes],
+        devices=[],
+        schemas={},
+    )
+    budget = LIMIT - len(encode(snap))
+    while budget < 5000 and snap["scenes"]:
+        budget += len(encode(snap["scenes"].pop()))
+        snap["message"] = "数据较多，已精简场景"
+    for raw in adapter.devices:
+        d = public(raw)
+        props = raw["props"]
+        while True:
+            schema = [{k: v for k, v in p.items() if k != "value"} for p in props]
+            ref = key(schema)
+            d.update(schema=ref, values=[p.get("value") for p in props])
+            cost = len(encode(d)) + 1
+            if ref not in snap["schemas"]:
+                cost += len(encode(schema)) + len(ref) + 4
+            if cost <= budget:
+                snap["schemas"][ref] = schema
+                snap["devices"].append(d)
+                budget -= cost
+                break
+            snap["message"] = "达到岛仔容量上限，部分数据未显示"
+            if not props:
+                break
+            props = props[: len(props) // 2]
+    if len(encode(snap)) > LIMIT + 256:
+        return {"state": "error", "message": "家庭列表过大"}
+    return snap
+
+
+def resolve(data, devices, scenes):
+    if not isinstance(data, dict):
+        raise ValueError()
+    target = data.get("id")
+    if data.get("op") == "scene" and data.get("confirm") is True:
+        for scene in scenes:
+            if scene["id"] == target:
+                return scene, None, None
+    if data.get("op") == "set" and "value" in data:
+        for d in devices:
+            if d["id"] == target and d["online"] is True:
+                for p in d["props"]:
+                    if p["id"] == data.get("prop") and validate(p, data["value"]):
+                        if p["type"] == "action" and data.get("confirm") is not True:
+                            raise ValueError()
+                        return d, p, data["value"]
+    raise ValueError()
+
+
+class Hub:
+    def __init__(self, token):
+        self.token = token
+        self.lock = threading.Lock()
+        self.snapshot = {"state": "login", "message": "请在米家桥接程序中扫码"}
+        self.worker = self.receipt = None
+        self.times = deque()
+
+    def switch(self, adapter=None, token=None):
+        with self.lock:
+            if self.worker:
+                self.worker.stop.set()
+            self.worker = None
+            if token:
+                self.token = token
+            self.receipt = None
+            self.snapshot = {"state": "login", "message": "请在米家桥接程序中扫码"}
+            if adapter:
+                self.snapshot = {"state": "sync", "message": "正在同步家庭与设备"}
+                self.worker = Worker(self, adapter)
+                self.worker.start()
+
+    def read(self, token):
+        with self.lock:
+            if not hmac.compare_digest(token, self.token):
+                return 401, {"message": "请重新配对"}
+            return 200, dict(self.snapshot, receipt=self.receipt)
+
+    def submit(self, token, data):
+        with self.lock:
+            if not hmac.compare_digest(token, self.token):
+                return 401, {"message": "请重新配对"}
+            now = time.monotonic()
+            s = self.snapshot
+            if not self.worker or s.get("state") != "ready" or abs(time.time() - s["at"]) > 75:
+                return 409, {"message": "状态已过期，请等待同步"}
+            if not isinstance(data, dict) or data.get("account") != s["account"]:
+                return 400, {"message": "家庭已变化，请重试"}
+            try:
+                visible = [dict(d, props=s["schemas"][d["schema"]]) for d in s["devices"]]
+                resolve(data, visible, s["scenes"])
+            except (ValueError, TypeError, OverflowError):
+                return 400, {"message": "设备离线或参数无效"}
+            while self.times and now - self.times[0] >= 60:
+                self.times.popleft()
+            if len(self.times) >= 10:
+                return 429, {"message": "操作过快，请稍后重试"}
+            if self.receipt and self.receipt["state"] == "pending":
+                return 409, {"message": "上一条指令尚未完成"}
+            self.times.append(now)
+            ref = secrets.token_hex(6)
+            self.receipt = dict(ref=ref, state="pending", message="正在发送指令")
+            self.worker.jobs.put((ref, data, now))
+            return 202, self.receipt
+
+
+class Worker(threading.Thread):
+    def __init__(self, hub, adapter):
+        super().__init__(daemon=True)
+        self.hub, self.adapter = hub, adapter
+        self.jobs, self.stop = Queue(), threading.Event()
+
+    def run(self):
+        a = self.adapter
+        delay = 2
+        next_poll = 0
+        try:
+            while not self.stop.is_set():
+                try:
+                    if time.monotonic() >= next_poll and self.jobs.empty():
+                        warn = a.poll()
+                        snap = pack(a, warn)
+                        with self.hub.lock:
+                            if self.stop.is_set():
+                                return
+                            self.hub.snapshot = snap
+                        delay, next_poll = 2, time.monotonic() + (5 if "识别" in warn else 15)
+                    ref, data, queued = self.jobs.get(timeout=0.5)
+                except Empty:
+                    continue
+                except Exception as exc:
+                    msg = (
+                        "授权已失效，请重新扫码" if isinstance(exc, LoginError) else "同步失败，正在重连"
+                    )
+                    with self.hub.lock:
+                        if self.stop.is_set():
+                            return
+                        self.hub.snapshot = {"state": "error", "message": msg}
+                        if self.hub.receipt and self.hub.receipt["state"] == "pending":
+                            self.hub.receipt.update(state="error", message="同步中断，未执行")
+                    while not self.jobs.empty():
+                        self.jobs.get_nowait()
+                    self.stop.wait(delay)
+                    delay = min(delay * 2, 60)
+                    continue
+                result = dict(ref=ref, state="error", message="指令未确认，请检查米家")
+                updated = None
+                try:
+                    args = resolve(data, a.devices, a.scenes)
+                    if self.stop.is_set():
+                        return
+                    if time.monotonic() - queued < 12:
+                        a.execute(*args)
+                        result.update(state="ok", message="已提交，正在核对状态")
+                        device, prop, value = args
+                        if prop and prop["read"]:
+                            actual = (
+                                prop.get("value") if a.demo else a.verify(device, prop, value, self.stop)
+                            )
+                            if actual is not None:
+                                prop["value"] = actual
+                                updated = pack(a)
+                            if actual is not None and actual == value:
+                                result.update(state="confirmed", message="设备状态已更新")
+                            else:
+                                result.update(state="unconfirmed", message="设备尚未确认，请稍后核对")
+                    else:
+                        result.update(message="等待超时，未执行")
+                except Exception:
+                    result.update(state="error", message="指令未确认，请检查米家")
+                with self.hub.lock:
+                    if self.stop.is_set():
+                        return
+                    if updated is not None:
+                        updated["at"] = self.hub.snapshot["at"]
+                        self.hub.snapshot = updated
+                    self.hub.receipt = result
+                next_poll = time.monotonic() + (0 if a.demo else 1)
+        finally:
+            a.close()
+
+
+class Server(ThreadingHTTPServer):
+    allow_reuse_address = False
+    daemon_threads = True
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+    def handle_error(self, request, client_address):
+        pass
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version, sys_version = "Isle", ""
+    timeout = 4
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, data):
+        body = encode(data)
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def authenticate(self):
+        host, port = self.server.server_address
+        auth = self.headers.get("Authorization", "")
+        if (
+            self.headers.get("Origin")
+            or self.headers.get("Host") != f"{host}:{port}"
+            or not auth.startswith("Bearer ")
+            or not auth.isascii()
+        ):
+            self.reply(401, {"message": "需要配对"})
+            return None
+        return auth[7:]
+
+    def do_GET(self):
+        token = self.authenticate()
+        if token is not None:
+            if self.path != "/status":
+                return self.reply(404, {})
+            self.reply(*self.server.hub.read(token))
+
+    def do_POST(self):
+        token = self.authenticate()
+        if token is None:
+            return
+        if self.path != "/control":
+            return self.reply(404, {})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if self.headers.get_content_type() != "application/json" or not 0 < length <= 8192:
+                raise ValueError()
+            data = json.loads(self.rfile.read(length))
+        except (ValueError, RecursionError):
+            return self.reply(400, {"message": "请求格式有误"})
+        self.reply(*self.server.hub.submit(token, data))
+
+
+def serve(hub, port=PORT):
+    server = Server((HOST, port), Handler)
+    server.hub = hub
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
