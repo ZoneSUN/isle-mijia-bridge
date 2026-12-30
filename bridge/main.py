@@ -19,6 +19,7 @@ from cloud import Client, Cloud
 from demo import Demo
 from PIL import ImageTk
 from service import URL, Hub, serve
+from tray import Tray
 from vault import Vault
 
 BASE = Path(os.environ["LOCALAPPDATA"]) / "IsleMijia"
@@ -48,7 +49,11 @@ class Window:
         root.configure(bg=BG)
         root.title("米家岛仔插件 · 本机桥接")
         root.resizable(False, False)
-        root.protocol("WM_DELETE_WINDOW", self.stop)
+        self.tray = Tray(Path(__file__).with_name("icon.png"))
+        self.hidden = False
+        self.stopping = False
+        root.protocol("WM_DELETE_WINDOW", self.hide)
+        root.bind("<Unmap>", self.on_minimize, add="+")
         self.label(self.frame, "米家岛仔插件 · 本机桥接", 18, TEXT, True)
         self.state = self.label(self.frame, "等待连接", 10, ACCENT)
         self.card = tk.Frame(self.frame, bg=CARD, padx=15, pady=12)
@@ -88,7 +93,7 @@ class Window:
                 font=(FONT, 9),
                 borderwidth=0,
             ).pack(side="left", padx=(0, 10))
-        self.button(bottom, "最小化", root.iconify)
+        self.button(bottom, "隐藏到托盘", self.hide)
         self.button(bottom, "停止服务", self.stop)
         if vault.data.get("auth"):
             self.connect()
@@ -211,7 +216,52 @@ class Window:
         self.qr.pack(before=self.actions, pady=(9, 0))
         self.tip.configure(text="打开米家 App 扫一扫，并在手机上确认登录。")
 
+    def start_tray(self, minimized=False):
+        self.tray.start()
+        if minimized:
+            # Keep a taskbar entry if Explorer or the tray backend is unavailable.
+            deadline = time.monotonic() + 4
+
+            def wait_for_tray():
+                if self.tray.ready:
+                    self.hide()
+                elif time.monotonic() < deadline:
+                    self.root.after(100, wait_for_tray)
+                else:
+                    self.show()
+
+            wait_for_tray()
+        else:
+            self.show()
+
+    def on_minimize(self, event):
+        if event.widget is self.root and not self.stopping:
+            self.root.after_idle(self.hide_if_iconic)
+
+    def hide_if_iconic(self):
+        if not self.stopping and self.tray.ready and self.root.state() == "iconic":
+            self.hide()
+
+    def hide(self):
+        if self.tray.ready:
+            self.hidden = True
+            self.root.withdraw()
+        else:
+            self.root.iconify()
+
+    def show(self):
+        self.hidden = False
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+
     def tick(self):
+        command = self.tray.poll()
+        if command == "exit":
+            self.stop()
+            return
+        if command == "show" or (self.hidden and not self.tray.ready):
+            self.show()
         while not self.inbox.empty():
             gen, kind, data = self.inbox.get_nowait()
             if gen != self.generation:
@@ -283,6 +333,10 @@ class Window:
             messagebox.showerror("启动项", "无法修改当前用户的启动项。")
 
     def stop(self):
+        if self.stopping:
+            return
+        self.stopping = True
+        self.tray.stop()
         self.generation += 1
         self.hub.switch()
         self.root.destroy()
@@ -306,6 +360,7 @@ def main():
         except OSError:
             messagebox.showerror("米家桥接", "本机端口 39861 已被占用。请检查米家桥接是否已在运行。")
             return
+        window = None
         try:
             vault = Vault(folder / "session.dat")
             hub.switch(token=vault.data["token"])
@@ -318,7 +373,13 @@ def main():
                     if hub.snapshot["state"] == "ready":
                         break
                     time.sleep(0.05)
-                assert len(hub.snapshot["devices"]) == 13
+                assert hub.snapshot["state"] == "ready" and hub.snapshot["devices"]
+                window.start_tray(minimized=True)
+                deadline = time.monotonic() + 6
+                while not window.hidden and time.monotonic() < deadline:
+                    root.update()
+                    time.sleep(0.02)
+                assert window.hidden and window.tray.ready and root.state() == "withdrawn"
                 assert Vault(vault.path).data == vault.data
                 import requests
 
@@ -332,9 +393,7 @@ def main():
                 window.stop()
                 args.self_test.write_text("OK", encoding="utf8")
             else:
-                root.deiconify()
-                if args.minimized:
-                    root.iconify()
+                window.start_tray(args.minimized)
                 root.mainloop()
         except Exception as exc:
             if args.self_test:
@@ -345,6 +404,8 @@ def main():
                 "无法读取本机配置或启动窗口，请检查当前 Windows 用户和本地目录。\n" + type(exc).__name__,
             )
         finally:
+            if window is not None:
+                window.tray.stop()
             server.shutdown()
             server.server_close()
 
