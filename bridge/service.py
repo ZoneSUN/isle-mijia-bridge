@@ -11,11 +11,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from queue import Empty, Queue
 
 from cloud import LoginError
-from devices import key, validate
+from devices import key, requires_confirm, validate
 
 HOST, PORT = "127.0.0.1", 39861
 URL = f"http://{HOST}:{PORT}/status"
 LIMIT = 125 * 1024
+PACK_RESERVE = 192
 
 
 def encode(obj):
@@ -30,22 +31,32 @@ def pack(adapter, warn=""):
     snap = dict(
         v=1,
         state="ready",
+        snapshotId=secrets.token_urlsafe(12),
         account=adapter.account,
         demo=adapter.demo,
         at=int(time.time()),
         message=warn,
+        complete=not bool(warn),
+        totalDevices=len(adapter.devices),
         homes=adapter.homes,
         scenes=[public(s) for s in adapter.scenes],
         devices=[],
         schemas={},
     )
-    budget = LIMIT - len(encode(snap))
-    while budget < 5000 and snap["scenes"]:
-        budget += len(encode(snap["scenes"].pop()))
-        snap["message"] = "数据较多，已精简场景"
+    # Reserve space for a truncation warning and the receipt added by Hub.read.
+    used = len(encode(snap))
+    while used + 5000 > LIMIT and snap["scenes"]:
+        used -= len(encode(snap["scenes"].pop()))
+        snap["complete"] = False
+        snap["message"] = "达到岛仔容量上限，部分数据未显示"
+    used = len(encode(snap))
+    if used + PACK_RESERVE > LIMIT:
+        return {"state": "error", "message": "家庭列表过大", "complete": False,
+                "snapshotId": snap["snapshotId"], "totalDevices": len(adapter.devices)}
     for raw in adapter.devices:
         d = public(raw)
-        props = raw["props"]
+        props = [dict(p, requiresConfirm=requires_confirm(raw, p)) if p.get("write") else p
+                 for p in raw["props"]]
         while True:
             schema = [{k: v for k, v in p.items() if k != "value"} for p in props]
             ref = key(schema)
@@ -53,17 +64,27 @@ def pack(adapter, warn=""):
             cost = len(encode(d)) + 1
             if ref not in snap["schemas"]:
                 cost += len(encode(schema)) + len(ref) + 4
-            if cost <= budget:
-                snap["schemas"][ref] = schema
+            if used + cost + PACK_RESERVE <= LIMIT:
+                snap["schemas"].setdefault(ref, schema)
                 snap["devices"].append(d)
-                budget -= cost
+                used += cost
                 break
+            snap["complete"] = False
             snap["message"] = "达到岛仔容量上限，部分数据未显示"
             if not props:
                 break
             props = props[: len(props) // 2]
-    if len(encode(snap)) > LIMIT + 256:
-        return {"state": "error", "message": "家庭列表过大"}
+    # Accounting above is incremental; validate the exact encoded payload and
+    # drop trailing devices if JSON escaping/overhead crossed the limit.
+    while len(encode(snap)) > LIMIT and snap["devices"]:
+        snap["devices"].pop()
+        snap["complete"] = False
+        snap["message"] = "达到岛仔容量上限，部分数据未显示"
+        used_refs = {d["schema"] for d in snap["devices"]}
+        snap["schemas"] = {ref: schema for ref, schema in snap["schemas"].items() if ref in used_refs}
+    if len(encode(snap)) > LIMIT:
+        return {"state": "error", "message": "家庭列表过大", "complete": False,
+                "snapshotId": snap["snapshotId"], "totalDevices": len(adapter.devices)}
     return snap
 
 
@@ -80,7 +101,7 @@ def resolve(data, devices, scenes):
             if d["id"] == target and d["online"] is True:
                 for p in d["props"]:
                     if p["id"] == data.get("prop") and validate(p, data["value"]):
-                        if p["type"] == "action" and data.get("confirm") is not True:
+                        if requires_confirm(d, p) and data.get("confirm") is not True:
                             raise ValueError()
                         return d, p, data["value"]
     raise ValueError()
@@ -152,17 +173,18 @@ class Worker(threading.Thread):
         a = self.adapter
         delay = 2
         next_poll = 0
+        last_warn = ""
         try:
             while not self.stop.is_set():
                 try:
                     if time.monotonic() >= next_poll and self.jobs.empty():
-                        warn = a.poll()
-                        snap = pack(a, warn)
+                        last_warn = a.poll()
+                        snap = pack(a, last_warn)
                         with self.hub.lock:
                             if self.stop.is_set():
                                 return
                             self.hub.snapshot = snap
-                        delay, next_poll = 2, time.monotonic() + (5 if "识别" in warn else 15)
+                        delay, next_poll = 2, time.monotonic() + (5 if "识别" in last_warn else 15)
                     ref, data, queued = self.jobs.get(timeout=0.5)
                 except Empty:
                     continue
@@ -197,7 +219,7 @@ class Worker(threading.Thread):
                             )
                             if actual is not None:
                                 prop["value"] = actual
-                                updated = pack(a)
+                                updated = pack(a, last_warn)
                             if actual is not None and actual == value:
                                 result.update(state="confirmed", message="设备状态已更新")
                             else:

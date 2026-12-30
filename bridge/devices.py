@@ -200,6 +200,19 @@ ACTIONS = {
     "电视": {"play", "pause", "next", "previous", "stop"},
 }
 
+# Only these ordinary lighting controls may run without an explicit user confirmation.
+LIGHT_DIRECT = {"on", "brightness", "color-temperature", "color", "mode"}
+LIGHT_SERVICES = {"light", "light-color", "light-v2", "light-color-v2", "night-light"}
+
+
+def requires_confirm(device, prop):
+    """Recompute the confirmation boundary from trusted device and property data."""
+    return prop.get("type") == "action" or not (
+        device.get("kind") == "灯光"
+        and prop.get("key") in LIGHT_DIRECT
+        and prop.get("service") in (None, *LIGHT_SERVICES)
+    )
+
 
 def clean(s, limit=28):
     return " ".join(str(s or "").split())[:limit]
@@ -250,6 +263,7 @@ def capabilities(spec, kind):
                 label=NAMES.get(k, clean(raw.get("description") or k, 18)),
                 read="read" in access,
                 type="value",
+                service=service,
             )
             unit = raw.get("unit") or ""
             if unit:
@@ -281,21 +295,23 @@ def capabilities(spec, kind):
                 and not (kind == "摄像头" and k not in {"on", "sleep", "sleep-mode", "motion-detection"})
             ):
                 p["write"] = True
+                p["requiresConfirm"] = requires_confirm({"kind": kind}, p)
             if p["read"] or p.get("write"):
                 result.append(p)
         for act in svc.get("actions", []):
             k = slug(act.get("type"))
             if not act.get("in") and k in ACTIONS.get(kind, set()):
-                result.append(
-                    dict(
-                        id=f"a{si}_{int(act['iid'])}",
-                        label=NAMES.get(k, MODES.get(k, k)),
-                        key=k,
-                        type="action",
-                        read=False,
-                        write=True,
-                    )
+                action = dict(
+                    id=f"a{si}_{int(act['iid'])}",
+                    label=NAMES.get(k, MODES.get(k, k)),
+                    key=k,
+                    type="action",
+                    read=False,
+                    write=True,
+                    service=service,
                 )
+                action["requiresConfirm"] = True
+                result.append(action)
     for p in result:
         if sum(q["label"] == p["label"] for q in result) > 1:
             for q in [q for q in result if q["label"] == p["label"]]:

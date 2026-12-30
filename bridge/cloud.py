@@ -206,6 +206,7 @@ class Cloud:
                         queries.append(query)
                     targets.setdefault(k, []).append((d, p))
         failures = 0
+        read_values = set()
         self.recent = {k: expiry for k, expiry in self.recent.items() if expiry > time.monotonic()}
         for offset in range(0, len(queries), 20):
             try:
@@ -223,6 +224,7 @@ class Cloud:
                     if row.get("code") == 0 and (type(value) is bool or number(value)):
                         p["value"] = bool(value) if p["type"] == "bool" else value
                         d["online"] = True
+                        read_values.add(k)
                     elif row.get("code") in (-10007, -704042001, -704042011):
                         d["online"] = False
         for k in self.recent:
@@ -232,6 +234,9 @@ class Cloud:
                 if val is not None:
                     for d, p in targets[k]:
                         p["value"] = val
+                    read_values.add(k)
+        if targets.keys() - read_values:
+            warn = "部分设备读数暂缺"
         if failures:
             if failures * 20 >= len(queries):
                 raise ConnectionError()

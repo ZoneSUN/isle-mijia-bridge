@@ -145,6 +145,9 @@ class Demo:
             month=10.21,
         )
         add("床头灯", "灯光", "卧室", power(True), prop("brightness", 50, [1, 100, 1], "%"), home="flat")
+        add("暖气控制器", "暖气", "卧室", power(False),
+            prop("target-temperature", 20, [5, 35, 1], "℃"))
+        add("未知设备", "其他", "储物间", power(False), prop("mode", 0, "自动 手动"))
 
     def poll(self):
         return ""
