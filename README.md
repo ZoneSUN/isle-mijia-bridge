@@ -1,18 +1,28 @@
 # 米家岛仔插件 · Windows 本机桥接
 
-为米家岛仔插件 isle.mijia 1.4.3 提供本机数据源。第三方个人项目，适用于 Windows x64 和米家中国大陆服务。请先试用演示模式。
+为米家岛仔插件 isle.mijia 1.5.1 提供本机数据源。第三方个人项目，适用于 Windows x64 和米家中国大陆服务。请先试用演示模式。
 
-## 启动
+## Windows 完整包
+
+[下载 1.5.1 完整包](https://github.com/ZoneSUN/isle-mijia-bridge/raw/refs/heads/windows-1.5.1/Mijia-Daozai-1.5.1-win-x64.zip) · [SHA-256 校验值](https://github.com/ZoneSUN/isle-mijia-bridge/blob/windows-1.5.1/SHA256SUMS.txt)
+
+解压到固定位置，运行 MijiaBridge.exe。完整包包含未签名的桥接程序、岛仔本地插件、源码及测试，不含岛仔主程序。点击「打开插件目录」，在支持本地插件的岛仔中选择 plugin.json。设备页内可通过「设置 → 岛上显示 → 温湿度来源」指定传感器。
+
+升级前先在旧桥接窗口点击「停止服务」。沿用原目录可保留自启路径。已从集市安装的插件通过集市更新。本地插件请先保留数据卸载，再从原路径的 plugin.json 安装，重新启用并按提示授权。避免重复安装同一 ID。
+
+每位用户在自己的电脑和 Windows 账号下独立安装，用自己获授权的米家账号扫码、单独配对。不要共享配对码、岛仔配置或会话文件。每台电脑同时运行一套桥接。切换米家账号时会更换配对码并清空旧账号的用电累计，请在岛仔重新授权。
+
+## 从源码启动
 
 安装带 Tcl/Tk 的 Python 3.12。下载本仓库源码并解压，在仓库根目录打开 PowerShell，运行以下命令。
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
 .\.venv\Scripts\python.exe bridge\main.py
 ```
 
-以后只需执行最后一行。点击「体验演示」使用模拟设备，或选择「扫码登录」并在米家 App 确认。打开岛仔插件集市安装「米家岛仔插件」，审核上架前可用开发者工具安装投稿目录的 plugin.json。源码版请从岛仔进入安装页面。
+以后只需执行最后一行。点击「体验演示」使用模拟设备，或选择「扫码登录」并在米家 App 确认。打开岛仔插件集市安装「米家岛仔插件」，也可在岛仔开发者工具中安装 [本地插件](plugins/isle.mijia/plugin.json)。
 
 点击「复制配对码」，在「米家岛仔插件」的「授权数据源」中核对读取地址 http://127.0.0.1:39861/status 和写入地址 http://127.0.0.1:39861/control，粘贴配对凭据后保存。不要分享配对码或将其发往其它地址。每台电脑只运行一个实例。
 
@@ -20,9 +30,17 @@ py -3.12 -m venv .venv
 
 点击窗口右上角的关闭、最小化或「隐藏到托盘」，桥接会继续同步设备并提供本机服务。单击通知区域的米家图标可恢复窗口，图标也可能位于隐藏图标菜单中。右键可选择显示窗口或退出桥接。窗口中的「停止服务」也会退出程序。如果托盘不可用，窗口会保留在任务栏中。
 
-使用 `--minimized` 参数可以直接启动到托盘。打包版可勾选「登录 Windows 时启动」。从旧版源码升级时请重新安装 requirements.txt 中的依赖。
+使用 `--minimized` 参数可以直接启动到托盘。打包版可勾选「登录 Windows 时启动」。再次运行程序可恢复已有窗口。工作进程异常退出后，监控进程会等待 2 至 60 秒后重启，不会重放控制指令。主动停止服务不会触发重启。从旧版源码升级时请重新安装依赖。
 
-### 可选的 EXE 打包步骤
+### 生成完整包
+
+安装 Node.js 24，使用支持作者校验的岛仔，执行以下命令。将示例中的路径替换成本机程序的实际位置。输出位于 out 目录。保留仓库的封面和图标时无需额外安装绘图依赖。
+
+~~~powershell
+.\tools\build.ps1 -Daozai "D:\Daozai\daozai.exe"
+~~~
+
+### 仅生成桥接 EXE
 
 在仓库根目录安装上述依赖后，可使用同一虚拟环境打包。生成的 EXE 只包含桥接程序，插件仍由岛仔单独安装。
 
@@ -43,11 +61,11 @@ py -3.12 -m venv .venv
 
 ## 演示回归
 
-在仓库根目录运行下面的命令。Python 测试使用虚构快照和仅监听本机随机端口的演示桥接。Node.js 测试读取插件源码，请将最后一个参数替换为本机的 main.js 路径。两组测试均无需登录米家。
+在仓库根目录运行下面的命令。Python 测试使用虚构快照和仅监听本机随机端口的演示桥接。Node.js 测试读取同一仓库的插件源码。两组测试均无需登录米家。
 
 ```powershell
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
-node tests/plugin-regression.js ../mijia-pr/plugins/isle.mijia/main.js
+.\.venv\Scripts\python.exe tools/check.py
 ```
 
 也可点击「体验演示」，在岛仔的设备列表中切换客厅主灯。点击暖气控制器或未知设备时，应先显示设备名称、操作和目标值。取消后读数保持不变。确认提交后，在收到回执和对应的新读数前，常驻岛显示「等待确认」。测试脚本另行模拟延迟、失败及大户型截断。

@@ -30,6 +30,7 @@ def public(item):
 def pack(adapter, warn=""):
     snap = dict(
         v=1,
+        bridgeVersion="1.5.1",
         state="ready",
         snapshotId=secrets.token_urlsafe(12),
         account=adapter.account,

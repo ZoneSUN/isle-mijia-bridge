@@ -61,9 +61,15 @@ class Vault:
 
     def replace_session(self, auth):
         with self.lock:
+            previous = self.data["auth"].get("userId")
+            changed = previous is not None and str(previous) != str(auth["userId"])
+            self.save(
+                auth=auth,
+                energy={} if changed else self.data["energy"],
+                token=secrets.token_urlsafe(32) if changed else self.data["token"],
+            )
             self.generation += 1
-            same = self.data["auth"].get("userId") == auth["userId"]
-            self.save(auth=auth, energy=self.data["energy"] if same else {})
+            return changed
 
     def writer(self):
         # A QR scan or a slow request that finishes after logout must stay discarded.

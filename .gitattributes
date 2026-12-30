@@ -1,0 +1,4 @@
+plugins/isle.mijia/main.js -text
+plugins/isle.mijia/plugin.json -text
+*.png binary
+*.zip binary

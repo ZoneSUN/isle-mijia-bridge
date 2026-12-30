@@ -15,6 +15,7 @@ from pathlib import Path
 from tkinter import messagebox
 
 import qrcode
+from background import kernel, open_event, supervise
 from cloud import Client, Cloud
 from demo import Demo
 from PIL import ImageTk
@@ -47,11 +48,14 @@ class Window:
         self.frame = tk.Frame(root, bg=BG, padx=23, pady=16)
         self.frame.pack(fill="both", expand=True)
         root.configure(bg=BG)
-        root.title("米家岛仔插件 · 本机桥接")
+        root.title("米家岛仔插件 · 本机桥接 1.5.1")
         root.resizable(False, False)
         self.tray = Tray(Path(__file__).with_name("icon.png"))
         self.hidden = False
         self.stopping = False
+        self.show_event = None
+        self.start_hidden = False
+        self.retry_at = 0
         root.protocol("WM_DELETE_WINDOW", self.hide)
         root.bind("<Unmap>", self.on_minimize, add="+")
         self.label(self.frame, "米家岛仔插件 · 本机桥接", 18, TEXT, True)
@@ -163,7 +167,7 @@ class Window:
         self.mode = "real"
         client = Client(self.vault.data["auth"], self.vault.writer())
         self.hub.switch(Cloud(client, self.folder / "spec", self.vault.data["energy"]))
-        self.tip.configure(text="正在使用已保存的授权。最小化可保持后台同步。")
+        self.tip.configure(text="关闭窗口后仍会同步。单击托盘图标或再次打开程序即可恢复窗口。")
         self.login.configure(text="重新扫码")
         self.demo.configure(text="体验演示")
 
@@ -182,7 +186,7 @@ class Window:
             self.tip.configure(text="已取消扫码。")
             return
         if self.vault.data.get("auth") and not messagebox.askyesno(
-            "重新登录", "将暂停同步。扫码成功后，新的账号会替换本机授权。继续吗？"
+            "重新登录", "将暂停同步。切换账号会重置配对码和用电记录，需重新在岛仔配对。继续吗？"
         ):
             return
         self.hub.switch()
@@ -219,16 +223,19 @@ class Window:
     def start_tray(self, minimized=False):
         self.tray.start()
         if minimized:
+            self.start_hidden = True
             # Keep a taskbar entry if Explorer or the tray backend is unavailable.
             deadline = time.monotonic() + 4
 
             def wait_for_tray():
+                if self.stopping or not self.start_hidden:
+                    return
                 if self.tray.ready:
                     self.hide()
                 elif time.monotonic() < deadline:
                     self.root.after(100, wait_for_tray)
                 else:
-                    self.show()
+                    self.root.iconify()
 
             wait_for_tray()
         else:
@@ -250,18 +257,34 @@ class Window:
             self.root.iconify()
 
     def show(self):
+        self.start_hidden = False
         self.hidden = False
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()
 
     def tick(self):
+        try:
+            self.process_events()
+        except Exception:
+            # A transient I/O failure must not disable the tray or expose credentials.
+            self.tip.configure(text="更新失败，请检查本机目录权限和网络连接。")
+        finally:
+            if not self.stopping:
+                self.root.after(350, self.tick)
+
+    def process_events(self):
         command = self.tray.poll()
         if command == "exit":
             self.stop()
             return
-        if command == "show" or (self.hidden and not self.tray.ready):
+        reopen = self.show_event and kernel.WaitForSingleObject(self.show_event, 0) == 0
+        if command == "show" or reopen or (self.hidden and not self.tray.ready):
             self.show()
+        worker = self.hub.worker
+        if self.mode == "real" and worker and not worker.is_alive() and time.monotonic() >= self.retry_at:
+            self.retry_at = time.monotonic() + 5
+            self.connect()
         while not self.inbox.empty():
             gen, kind, data = self.inbox.get_nowait()
             if gen != self.generation:
@@ -270,8 +293,11 @@ class Window:
                 self.show_qr(data)
             elif kind == "ok":
                 self.end_scan()
-                self.vault.replace_session(data)
+                changed = self.vault.replace_session(data)
+                self.hub.switch(token=self.vault.data["token"])
                 self.connect()
+                if changed:
+                    self.tip.configure(text="已切换账号。请复制新的配对码，在岛仔中重新授权。")
             else:
                 self.end_scan()
                 self.tip.configure(text="扫码未完成或网络异常，请重新扫码。")
@@ -291,7 +317,6 @@ class Window:
         else:
             status = "等待扫码" if self.waiting else s["message"]
         self.state.configure(text="●  " + status)
-        self.root.after(350, self.tick)
 
     def toggle_demo(self):
         self.end_scan()
@@ -326,7 +351,7 @@ class Window:
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as reg:
                 if self.auto.get():
                     winreg.SetValueEx(reg, APP, 0, winreg.REG_SZ, f'"{sys.executable}" --minimized')
-                else:
+                elif autorun_enabled():
                     winreg.DeleteValue(reg, APP)
         except OSError:
             self.auto.set(autorun_enabled())
@@ -346,7 +371,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--self-test", type=Path)
     parser.add_argument("--minimized", action="store_true")
+    parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if not args.worker and not args.self_test:
+        return supervise(args.minimized)
     ctypes.windll.user32.SetProcessDPIAware()
     root = tk.Tk()
     root.withdraw()
@@ -358,6 +386,8 @@ def main():
         try:
             server = serve(hub, 0) if args.self_test else serve(hub)
         except OSError:
+            if args.minimized and not args.self_test:
+                return
             messagebox.showerror("米家桥接", "本机端口 39861 已被占用。请检查米家桥接是否已在运行。")
             return
         window = None
@@ -380,6 +410,8 @@ def main():
                     root.update()
                     time.sleep(0.02)
                 assert window.hidden and window.tray.ready and root.state() == "withdrawn"
+                root.tk.call(root.protocol("WM_DELETE_WINDOW"))
+                assert not window.stopping and window.tray.ready
                 assert Vault(vault.path).data == vault.data
                 import requests
 
@@ -390,11 +422,17 @@ def main():
                     assert session.get(
                         url, headers={"Authorization": "Bearer " + hub.token}, timeout=2
                     ).json()["demo"]
-                window.stop()
+                window.tray._request_exit()
+                window.process_events()
+                assert window.stopping
                 args.self_test.write_text("OK", encoding="utf8")
             else:
-                window.start_tray(args.minimized)
-                root.mainloop()
+                window.show_event, _ = open_event()
+                try:
+                    window.start_tray(args.minimized)
+                    root.mainloop()
+                finally:
+                    kernel.CloseHandle(window.show_event)
         except Exception as exc:
             if args.self_test:
                 args.self_test.write_text("ERROR " + type(exc).__name__, encoding="utf8")
