@@ -39,8 +39,9 @@ async function test() {
   for (const id of ["dev_d1", "attr_p2_2", "step_1", "apply"]) await click(id)
   assert.equal(input.storage.view, "writeconfirm")
   assert.equal(input.storage.pending, undefined)
-  await click("confirmwrite")
-  assert.ok(input.storage.pending.ref)
+  const result = await click("confirmwrite")
+  assert.equal(input.storage.pending, undefined)
+  assert.ok(result.canvas.nodes.some(n => n.text === "26.5℃"))
   for (let n = 0; n < 35; n++) {
     const data = await read()
     if (data.receipt?.state === "confirmed" && data.devices[1].values[1] === 26.5) {

@@ -30,7 +30,7 @@ def public(item):
 def pack(adapter, warn=""):
     snap = dict(
         v=1,
-        bridgeVersion="1.5.2",
+        bridgeVersion="1.5.3",
         state="ready",
         snapshotId=secrets.token_urlsafe(12),
         account=adapter.account,
@@ -112,6 +112,8 @@ class Hub:
     def __init__(self, token):
         self.token = token
         self.lock = threading.Lock()
+        self.changed = threading.Condition(self.lock)
+        self.session = 0
         self.snapshot = {"state": "login", "message": "请在米家桥接程序中扫码"}
         self.worker = self.receipt = None
         self.times = deque()
@@ -120,7 +122,8 @@ class Hub:
         self.login_dialog = False
 
     def switch(self, adapter=None, token=None):
-        with self.lock:
+        with self.changed:
+            self.session += 1
             if self.worker:
                 self.worker.stop.set()
             self.worker = None
@@ -134,6 +137,7 @@ class Hub:
                 self.snapshot = {"state": "sync", "message": "正在同步家庭与设备"}
                 self.worker = Worker(self, adapter)
                 self.worker.start()
+            self.changed.notify_all()
 
     def read(self, token):
         with self.lock:
@@ -177,7 +181,24 @@ class Hub:
             ref = secrets.token_hex(6)
             self.receipt = dict(ref=ref, state="pending", message="正在发送指令")
             self.worker.jobs.put((ref, data, now))
-            return 202, self.receipt
+            return 202, dict(self.receipt)
+
+    def wait_for_receipt(self, ref, timeout=1.4):
+        """Wait for one accepted command without holding the hub lock while idle."""
+        deadline = time.monotonic() + timeout
+        with self.changed:
+            session = self.session
+            if not self.receipt or self.receipt.get("ref") != ref:
+                return None
+            while self.session == session:
+                receipt = self.receipt
+                if receipt and receipt.get("ref") == ref and receipt.get("state") != "pending":
+                    return dict(receipt)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.changed.wait(remaining)
+            return None
 
     def take_login_request(self):
         """Transfer a queued login request to the UI thread exactly once."""
@@ -234,6 +255,7 @@ class Worker(threading.Thread):
                         self.hub.snapshot = {"state": "error", "message": msg}
                         if self.hub.receipt and self.hub.receipt["state"] == "pending":
                             self.hub.receipt.update(state="error", message="同步中断，未执行")
+                        self.hub.changed.notify_all()
                     while not self.jobs.empty():
                         self.jobs.get_nowait()
                     self.stop.wait(delay)
@@ -256,6 +278,7 @@ class Worker(threading.Thread):
                             if actual is not None:
                                 prop["value"] = actual
                                 updated = pack(a, last_warn)
+                                result.update(actual=actual, id=device["id"], prop=prop["id"], account=a.account)
                             if actual is not None and actual == value:
                                 result.update(state="confirmed", message="设备状态已更新")
                             else:
@@ -270,7 +293,11 @@ class Worker(threading.Thread):
                     if updated is not None:
                         updated["at"] = self.hub.snapshot["at"]
                         self.hub.snapshot = updated
+                        if result.get("state") == "confirmed":
+                            result["snapshotId"] = updated["snapshotId"]
                     self.hub.receipt = result
+                    if result["state"] != "pending":
+                        self.hub.changed.notify_all()
                 next_poll = time.monotonic() + (0 if a.demo else 1)
         finally:
             a.close()
@@ -338,7 +365,17 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length))
         except (ValueError, RecursionError):
             return self.reply(400, {"message": "请求格式有误"})
-        self.reply(*self.server.hub.submit(token, data))
+        code, body = self.server.hub.submit(token, data)
+        fast_readback = (
+            isinstance(data, dict)
+            and data.get("fastReadback") is True
+            and data.get("op") in ("set", "scene")
+        )
+        if code == 202 and fast_readback:
+            terminal = self.server.hub.wait_for_receipt(body["ref"])
+            if terminal is not None:
+                body = terminal
+        self.reply(code, body)
 
 
 def serve(hub, port=PORT):

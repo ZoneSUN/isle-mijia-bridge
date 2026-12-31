@@ -48,7 +48,7 @@ class Window:
         self.frame = tk.Frame(root, bg=BG, padx=23, pady=16)
         self.frame.pack(fill="both", expand=True)
         root.configure(bg=BG)
-        root.title("米家岛仔插件 · 本机桥接 1.5.2")
+        root.title("米家岛仔插件 · 本机桥接 1.5.3")
         root.resizable(False, False)
         self.tray = Tray(Path(__file__).with_name("icon.png"))
         self.hidden = False

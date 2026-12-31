@@ -2,7 +2,7 @@
   "id": "isle.mijia",
   "name": "米家岛仔插件",
   "author": "Isle",
-  "version": "1.5.2",
+  "version": "1.5.3",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",

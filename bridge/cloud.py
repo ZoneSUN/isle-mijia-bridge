@@ -265,7 +265,7 @@ class Cloud:
         return None
 
     def verify(self, d, prop, value, stop):
-        for delay in (0.25, 0.7, 1.5):
+        for delay in (0.1, 0.7, 1.65):
             if stop.wait(delay):
                 return None
             actual = self.direct_value(d, prop)

@@ -261,7 +261,8 @@ run("只写动作在受理前禁止重复，忽略无关回执，匹配 ok 后�
   }
   assert.equal(out.request.body.prop, "start")
   assert.equal(out.request.body.value, null)
-  assert.equal(out.pinned.value, "等待确认")
+  assert.ok(out.pinned.canvas)
+  assert.ok(JSON.stringify(out.canvas).includes("等待确认"))
   assert.equal(hit(out, "attr_start"), false)
   out = action({ source, storage: out.storage, now: baseNow + 2,
     action: { lastWrite: { status: 202, body: { ref: "write" } } } })
@@ -282,6 +283,62 @@ run("指定设备常驻卡片在 202 前等待，失败后显示原始关闭读�
     action: { lastWrite: { status: 503 } } })
   assert.equal(failed.pinned.value, "已关闭")
   assert.ok(hit(failed, "on_lamp-1"))
+})
+
+run("快速回读只更新已核对的属性，下份快照接管显示", () => {
+  const source = snapshot()
+  const sent = tap({source}, "on_lamp-1", baseNow)
+  assert.equal(sent.request.body.fastReadback, true)
+  const body = {ref:"fast", account:"synthetic", id:"lamp-1", prop:"on", actual:true,
+    state:"confirmed", snapshotId:"new"}
+  const reply = patch => action({source, storage:structuredClone(sent.storage), now:baseNow+100,
+    action:{id:"on_lamp-1", lastWrite:{status:202, body:{...body, ...patch}}}})
+  for (const bad of [{actual:false},{id:"other"},{account:"other"},{prop:"other"},{snapshotId:"snapshot-old"}]) {
+    const out = reply(bad)
+    assert.ok(out.storage.pending)
+    assert.equal(hit(out,"off_lamp-1"),false)
+  }
+  const ok = reply({})
+  assert.equal(ok.storage.pending,undefined)
+  assert.ok(hit(ok,"off_lamp-1"))
+  assert.equal(ok.request,undefined)
+  const next = refresh({source:snapshot({snapshotId:"later"}), storage:ok.storage, now:baseNow+200})
+  assert.equal(next.storage.readback,undefined)
+  assert.ok(hit(next,"on_lamp-1"))
+})
+
+run("常驻保留其他指标，状态刷新不重发指令，快捷入口返回设备页", () => {
+  const source = snapshot()
+  const initial = refresh({source, now:baseNow})
+  assert.ok(hit(initial,"island"))
+  const board = tap({source,storage:initial.storage},"island",baseNow+1)
+  assert.equal(board.storage.view,"pinhelp")
+  const back = tap({source,storage:board.storage},"back",baseNow+2)
+  assert.equal(back.storage.view,"list")
+  const sent = tap({source,storage:back.storage},"on_lamp-1",baseNow+3)
+  assert.ok(hit(sent,"readstate"))
+  assert.equal(JSON.stringify(sent.pinned),JSON.stringify(initial.pinned))
+  const check = tap({source,storage:sent.storage},"readstate",baseNow+4)
+  assert.equal(check.request,undefined)
+  assert.ok(check.storage.pending)
+})
+
+run("常驻不重复部分数据，侧边保留名称，只有汇总带星号", () => {
+  const source = snapshot({complete:false})
+  const input = {source,now:baseNow,supports_pinned_side_canvas:true}
+  const render = item => refresh({...input,storage:{boards:{h1:{items:[item],pair:false}}}}).pinned
+  const aggregate = render({key:"online"})
+  assert.ok(JSON.stringify(aggregate).includes("台*"))
+  assert.equal(aggregate.side_canvas.nodes[0].text,"在线")
+  const single = render({device:"lamp-1",key:"on",label:"客厅灯"})
+  assert.equal(single.side_canvas.nodes[0].text,"客厅灯")
+  assert.equal(single.side_canvas.nodes[1].text,"已关闭")
+  for (const pin of ["total","air","power","device"]) {
+    const result = refresh({...input,settings:{free_mix:"false",pin},storage:{pin:"lamp-1"}})
+    assert.equal(result.pinned.value.includes("*"),["total","power"].includes(pin))
+    assert.ok(!JSON.stringify(result.pinned).includes("部分"))
+  }
+  assert.ok(!JSON.stringify([aggregate,single]).includes("部分"))
 })
 
 if (process.exitCode) process.exit(process.exitCode)
