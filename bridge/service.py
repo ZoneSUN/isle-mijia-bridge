@@ -30,7 +30,7 @@ def public(item):
 def pack(adapter, warn=""):
     snap = dict(
         v=1,
-        bridgeVersion="1.5.1",
+        bridgeVersion="1.5.2",
         state="ready",
         snapshotId=secrets.token_urlsafe(12),
         account=adapter.account,
@@ -115,6 +115,9 @@ class Hub:
         self.snapshot = {"state": "login", "message": "请在米家桥接程序中扫码"}
         self.worker = self.receipt = None
         self.times = deque()
+        self.login_request = False
+        self.login_request_at = 0.0
+        self.login_dialog = False
 
     def switch(self, adapter=None, token=None):
         with self.lock:
@@ -124,6 +127,8 @@ class Hub:
             if token:
                 self.token = token
             self.receipt = None
+            self.login_request = False
+            self.login_request_at = 0.0
             self.snapshot = {"state": "login", "message": "请在米家桥接程序中扫码"}
             if adapter:
                 self.snapshot = {"state": "sync", "message": "正在同步家庭与设备"}
@@ -134,12 +139,23 @@ class Hub:
         with self.lock:
             if not hmac.compare_digest(token, self.token):
                 return 401, {"message": "请重新配对"}
-            return 200, dict(self.snapshot, receipt=self.receipt)
+            return 200, dict(self.snapshot, receipt=self.receipt, loginAvailable=True)
 
     def submit(self, token, data):
         with self.lock:
             if not hmac.compare_digest(token, self.token):
                 return 401, {"message": "请重新配对"}
+            if isinstance(data, dict) and data == {"op": "login"}:
+                now = time.monotonic()
+                if self.receipt and self.receipt.get("state") == "pending":
+                    return 409, {"message": "设备操作进行中，请稍后重试"}
+                if self.login_request or self.login_dialog or now - self.login_request_at < 2:
+                    return 429, {"message": "登录窗口请求过快，请稍后重试"}
+                self.login_request = True
+                self.login_request_at = now
+                return 202, {"op": "login", "message": "已请求打开登录窗口"}
+            if self.login_request or self.login_dialog:
+                return 409, {"message": "请先完成登录确认"}
             now = time.monotonic()
             s = self.snapshot
             if not self.worker or s.get("state") != "ready" or abs(time.time() - s["at"]) > 75:
@@ -162,6 +178,25 @@ class Hub:
             self.receipt = dict(ref=ref, state="pending", message="正在发送指令")
             self.worker.jobs.put((ref, data, now))
             return 202, self.receipt
+
+    def take_login_request(self):
+        """Transfer a queued login request to the UI thread exactly once."""
+        with self.lock:
+            if not self.login_request or self.login_dialog:
+                return False
+            self.login_request = False
+            self.login_dialog = True
+            return True
+
+    def finish_login_request(self):
+        with self.lock:
+            self.login_dialog = False
+
+    def reset_pairing(self, token):
+        with self.lock:
+            self.token = token
+            self.login_request = False
+            self.login_request_at = 0.0
 
 
 class Worker(threading.Thread):

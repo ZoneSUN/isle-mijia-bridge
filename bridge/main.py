@@ -48,7 +48,7 @@ class Window:
         self.frame = tk.Frame(root, bg=BG, padx=23, pady=16)
         self.frame.pack(fill="both", expand=True)
         root.configure(bg=BG)
-        root.title("米家岛仔插件 · 本机桥接 1.5.1")
+        root.title("米家岛仔插件 · 本机桥接 1.5.2")
         root.resizable(False, False)
         self.tray = Tray(Path(__file__).with_name("icon.png"))
         self.hidden = False
@@ -159,8 +159,7 @@ class Window:
         if messagebox.askyesno("重置配对码", "旧配对码会失效，需要重新在岛仔中授权。继续吗？"):
             token = secrets.token_urlsafe(32)
             self.vault.save(token=token)
-            with self.hub.lock:
-                self.hub.token = token
+            self.hub.reset_pairing(token)
             self.copy_code()
 
     def connect(self):
@@ -281,6 +280,14 @@ class Window:
         reopen = self.show_event and kernel.WaitForSingleObject(self.show_event, 0) == 0
         if command == "show" or reopen or (self.hidden and not self.tray.ready):
             self.show()
+        if self.hub.take_login_request():
+            try:
+                self.show()
+                # scan() toggles cancellation when a QR code is already pending.
+                if not self.waiting:
+                    self.scan()
+            finally:
+                self.hub.finish_login_request()
         worker = self.hub.worker
         if self.mode == "real" and worker and not worker.is_alive() and time.monotonic() >= self.retry_at:
             self.retry_at = time.monotonic() + 5
@@ -422,6 +429,15 @@ def main():
                     assert session.get(
                         url, headers={"Authorization": "Bearer " + hub.token}, timeout=2
                     ).json()["demo"]
+                    # Exercise the real HTTP and Tk dispatch path without contacting Xiaomi.
+                    scans = []
+                    window.scan = lambda: scans.append(True)
+                    control = url.replace("/status", "/control")
+                    response = session.post(control, json={"op": "login"},
+                                            headers={"Authorization": "Bearer " + hub.token}, timeout=2)
+                    assert response.status_code == 202
+                    window.process_events()
+                    assert not window.hidden and scans == [True]
                 window.tray._request_exit()
                 window.process_events()
                 assert window.stopping

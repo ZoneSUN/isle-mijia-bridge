@@ -13,9 +13,11 @@ from service import encode, pack
 work = Path("_work")
 work.mkdir(exist_ok=True)
 sample = pack(Demo())
+sample["loginAvailable"] = True
 mock = {"sources": {"default": {"status": "ready", "text": encode(sample).decode()}}}
 (work / "mock.json").write_bytes(encode(mock))
 subprocess.run(["node", "tests/flows.cjs"], check=True)
+subprocess.run(["node", "tests/login.cjs"], check=True)
 subprocess.run(["node", "tests/plugin-regression.js", "plugins/isle.mijia/main.js"], check=True)
 subprocess.run(["node", "tests/upgrade.cjs"], check=True)
 if len(sys.argv) > 1:
@@ -27,6 +29,8 @@ if len(sys.argv) > 1:
     live["demo"] = False
     live["at"] = int(time.time())
     test_inputs = {name: dict(mock, storage=storage) for name, storage in tests.items()}
+    test_inputs["login"] = {"sources": {"default": {"status": "ready", "text": '{"state":"login","loginAvailable":true}'}}}
+    test_inputs["loginhelp"] = dict(mock, storage={"view": "loginhelp"})
     test_inputs["unconfigured"] = {}
     test_inputs["offline"] = {"sources": {"default": {"status": "offline"}}}
     test_inputs["live"] = {"sources": {"default": {"status": "ready", "text": encode(live).decode()}}}

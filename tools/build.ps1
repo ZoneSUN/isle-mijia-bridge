@@ -6,7 +6,7 @@ $py = (Resolve-Path ".venv\Scripts\python.exe").Path
 function Test-BuildCommand {
     if ($LASTEXITCODE -ne 0) { throw "Build step failed ($LASTEXITCODE)" }
 }
-$dest = if ($StageOnly) {'_work\release151'} else {'out'}
+$dest = if ($StageOnly) {'_work\release152'} else {'out'}
 New-Item -ItemType Directory -Force -Path _work,$dest | Out-Null
 & $py -m unittest discover -s tests -v
 Test-BuildCommand
