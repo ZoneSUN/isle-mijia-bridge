@@ -61,6 +61,20 @@ run("桥接登录待扫码时显示步骤和扫码入口", () => {
   assert.ok(hasHit(out, "scanlogin"))
 })
 
+run("未配置、离线和已配对待登录页面显示桥接下载信息", () => {
+  const states = [
+    ["未配置", { status: "unconfigured", text: "" }],
+    ["离线", { status: "offline", text: "" }],
+    ["已配对待登录", login],
+  ]
+
+  for (const [name, source] of states) {
+    const out = refresh({ source, now })
+    assert.ok(textContains(out, "Mijia\\MijiaBridge.exe"), `${name}: 缺少桥接程序路径`)
+    assert.ok(textContains(out, "github.com/ZoneSUN/isle-mijia-bridge"), `${name}: 缺少项目链接`)
+  }
+})
+
 run("扫码入口从设置说明页发起登录请求", () => {
   let out = refresh({ source: ready, now })
   out = tap({ source: ready, storage: out.storage, settings: { free_mix: "false" } },

@@ -812,17 +812,15 @@ function run(input, event) {
     text("扫码登录米家", canGoBack ? 56 : 18, 31, 18, FG, 700)
     const link = initial ? "未授权" : !data ? "未连接" : supported ? "已配对" : "旧版桥接"
     text(link, 367, 30, 12, supported ? MINT : GOLD, 600, "right", 90)
-    const steps = [
-      ["启动桥接", "在本机打开 MijiaBridge.exe，保持后台运行。"],
-      ["首次配对", "桥接点「复制配对码」，打开插件详情的「授权数据源」。"],
-      ["保存授权", "粘贴到「配对凭据」并保存。已配对可跳过第 2、3 步。"],
-      ["手机扫码", "点下方按钮，用米家 App 扫桥接窗口的二维码并确认。"],
-    ]
-    steps.forEach(([label, detail], i) => {
-      const y = 49 + 43 * i
-      text((i + 1) + "  " + label, 19, y + 11, 13, MINT, 600)
-      text(detail, 19, y + 30, 12, FG, 400, "left", 352)
-    })
+    box(14, 43, 359, 73, 11, CARD)
+    text("1  解压 Windows 完整包，双击以下文件", 24, 62, 13, MINT, 600)
+    text("解压目录\\Mijia\\MijiaBridge.exe", 24, 84, 15, FG, 600, "left", 339)
+    text("下载地址  github.com/ZoneSUN/isle-mijia-bridge", 24, 105, 12, MUTED, 400, "left", 339)
+    text("2  首次配对（已配对可跳过）", 19, 137, 13, MINT, 600)
+    text("桥接点「复制配对码」，打开插件详情的「授权数据源」。", 19, 156, 12, FG, 400, "left", 352)
+    text("保留默认地址，将配对码粘贴到「配对凭据」并保存。", 19, 174, 12, FG, 400, "left", 352)
+    text("3  手机扫码", 19, 197, 13, MINT, 600)
+    text("点下方按钮，用米家 App 扫桥接窗口的二维码并确认。", 19, 216, 12, FG, 400, "left", 352)
     if (enabled && id === "scanlogin" && !event?.lastWrite) {
       out.request = { key: "control", method: "POST", body: { op: "login" } }
       s.loginUntil = now + 5000
