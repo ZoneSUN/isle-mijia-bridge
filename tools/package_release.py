@@ -26,7 +26,7 @@ def copy(src, dst=None):
     include.append(dst)
 
 
-for file in ("plugin.json", "main.js", "cover.png", "README.md", "LICENSE"):
+for file in ("plugin.json", "main.js", "cover.png", "README.md", "LICENSE", *manifest["data"]):
     copy(f"{plugin}/{file}")
 for file in (
     "LICENSE",
@@ -74,7 +74,7 @@ with ZipFile(bundle) as z:
                and "_work/" not in file and ".." not in file.split("/") for file in z.namelist())
     with ZipFile(out / archive) as plugin_zip:
         assert json.loads(plugin_zip.read("plugin.json")) == manifest
-        for file in ("main.js", "cover.png"):
+        for file in ("main.js", "cover.png", *manifest["data"]):
             assert plugin_zip.read(file) == z.read(f"Mijia/{plugin}/{file}")
 for file in (bundle, out / "MijiaBridge.exe", out / archive):
     print(file.name, file.stat().st_size, hashlib.sha256(file.read_bytes()).hexdigest())
