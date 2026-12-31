@@ -2,6 +2,12 @@
 
 为米家岛仔插件 isle.mijia 1.5.1 提供本机数据源。第三方个人项目，适用于 Windows x64 和米家中国大陆服务。请先试用演示模式。
 
+## 关于这个项目
+
+这个项目的代码主要由 AI 生成，我也借助 AI 进行日常维护。我的相关开发经验还比较有限，不同设备和使用场景下，难免有些地方考虑得不够周全。
+
+如果你在使用中遇到问题，或者有更好的想法，欢迎到 [GitHub Issues](https://github.com/ZoneSUN/isle-mijia-bridge/issues) 留言，一起交流。反馈时可以说说你用的版本、操作步骤和实际遇到的情况。请勿公开配对码、登录二维码或账号信息。谢谢大家的理解和帮助！
+
 ## Windows 完整包
 
 [下载 1.5.1 完整包](https://github.com/ZoneSUN/isle-mijia-bridge/raw/refs/heads/windows-1.5.1/Mijia-Daozai-1.5.1-win-x64.zip) · [SHA-256 校验值](https://github.com/ZoneSUN/isle-mijia-bridge/blob/windows-1.5.1/SHA256SUMS.txt)
